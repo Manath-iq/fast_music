@@ -20,4 +20,6 @@ SF Symbols for controls. Burst mark constructed natively to match the reference'
 Native NSPopover dismissal and anchoring; native NSSlider tracking/keyboard/VoiceOver with custom cell drawing; SwiftUI buttons and menus. 120ms ease-out press feedback, 0.97 press scale, subtle hover brightness. Reduce Motion disables scaling/animation. No continuous visual loops; no progress observer while panel is closed or playback paused.
 
 ## Taste memory
+
+17.12.2026: approved incremental polish: now-playing cover 72pt, title 16pt; quiet filled selected tab (no yellow outline), smaller 12pt volume symbols and muted slider; current-track status symbol; 12pt bottom fade only while more library content remains (disabled with Reduce Transparency). Artwork crossfade 180ms ease-out on the main cover only, disabled with Reduce Motion. Settings use trailing switch and compact 92pt shortcut controls. Existing navigation retained.
 User approved reference fidelity and restrained motion. Implementation review is pending. No personal profile created or modified.

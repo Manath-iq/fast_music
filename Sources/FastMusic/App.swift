@@ -30,6 +30,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         let args = ProcessInfo.processInfo.arguments
+        if args.contains("--diagnose-network") {
+            Task {
+                await NetworkDiagnostics.run()
+                NSApp.terminate(nil)
+            }
+            return
+        }
         let demo = args.contains("--demo") || args.contains("--screenshot")
         if !demo, !args.contains("--no-show"), let bundle = Bundle.main.bundleIdentifier,
            NSRunningApplication.runningApplications(withBundleIdentifier: bundle).contains(where: { $0.processIdentifier != ProcessInfo.processInfo.processIdentifier }) {
@@ -37,6 +44,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             NSApp.terminate(nil); return
         }
         store = MusicStore(demo: demo)
+        if demo, let index = args.firstIndex(of: "--section-preview"), args.indices.contains(index + 1),
+           let section = MusicStore.Section(rawValue: args[index + 1]) {
+            store.section = section
+            store.recentSearches = ["Музыка для работы", "Тихий вечер", "Джаз", "Электроника", "Пианино", "Инди"]
+            if section == .favorites || section == .search {
+                store.tracks = (1...8).map { Track(id: "demo-\($0)", title: "Демо-трек \($0)", artist: "Исполнитель · Альбом", duration: Double(180 + $0 * 13)) }
+                store.current = store.tracks[0]
+                if section == .search { store.query = "Демо" }
+            }
+            if section == .collection {
+                store.catalog = (1...6).map { CatalogItem(id: "demo-\($0)", title: "Демо-плейлист \($0)", subtitle: "24 трека", cover: nil, kind: .playlist, owner: nil) }
+            }
+        }
         if let index = args.firstIndex(of: "--screenshot"), args.indices.contains(index + 1) {
             renderScreenshot(to: args[index + 1]); NSApp.terminate(nil); return
         }

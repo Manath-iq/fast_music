@@ -88,7 +88,7 @@ enum NetworkPolicy {
     }
     static func artwork(_ url: URL) -> Bool {
         guard url.scheme == "https", url.user == nil, url.password == nil, let host = url.host?.lowercased() else { return false }
-        return ["avatars.yandex.net", "avatars.mds.yandex.net", "avatars.mds.yandex.ru"].contains(host)
+        return ["avatars.yandex.net", "avatars.mds.yandex.net", "avatars.mds.yandex.ru", "music-avatars.music.yandex.net"].contains(host)
     }
 }
 

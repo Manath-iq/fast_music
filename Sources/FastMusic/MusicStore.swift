@@ -21,7 +21,7 @@ final class MusicStore: ObservableObject {
     @Published var position: Double = 0
     @Published var duration: Double = 0
     @Published var volume: Double = 0.65 { didSet { player?.volume = Float(volume); UserDefaults.standard.set(volume, forKey: "volume") } }
-    @Published var shuffle = false
+    @Published var shuffle = false { didSet { nextIndex = nil; nextBuffer.clear(); if playing { preloadNext() } } }
     @Published var query = ""
     @Published var tracks: [Track] = []
     @Published var catalog: [CatalogItem] = []
@@ -50,6 +50,10 @@ final class MusicStore: ObservableObject {
     private var accountEpoch = UUID()
     private var contentUnloaded = false
     private var likeLoadTask: Task<Void, Never>?
+    private let nextBuffer = NextTrackBuffer()
+    private var nextIndex: Int?
+    private var upcomingWave: WaveBatch?
+    private var wavePrefetchTask: Task<Void, Never>?
 
     init(demo: Bool = false) {
         self.demo = demo
@@ -102,6 +106,8 @@ final class MusicStore: ObservableObject {
     }
 
     func signOut() {
+        clearUpcomingWave()
+        nextBuffer.clear(); nextIndex = nil
         cancelLogin(); contentTask?.cancel(); playTask?.cancel(); idleTask?.cancel(); likeLoadTask?.cancel()
         requestID = UUID(); playbackID = UUID(); accountEpoch = UUID()
         pause(); releasePlayer()
@@ -148,6 +154,7 @@ final class MusicStore: ObservableObject {
 
     func search(debounce: Bool = false) {
         section = .search; detailTitle = nil
+        tracks = []; catalog = []; hasMoreFavorites = false
         let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { contentTask?.cancel(); requestID = UUID(); busy = false; tracks = []; catalog = []; return }
         guard signedIn else { return }
@@ -171,6 +178,7 @@ final class MusicStore: ObservableObject {
     func open(_ item: CatalogItem) {
         if section == .search { rememberSearch() }
         detailTitle = item.title
+        tracks = []; catalog = []; hasMoreFavorites = false
         loadContent { [self] in (try await api.contents(item), []) }
     }
 
@@ -200,6 +208,8 @@ final class MusicStore: ObservableObject {
                 try Task.checkCancellation()
                 guard id == playbackID else { return }
                 report("skip")
+                clearUpcomingWave()
+                nextBuffer.clear(); nextIndex = nil
                 wave = batch; queue = batch.tracks; index = 0
                 report("radioStarted", track: nil)
                 await prepare(queue[0], id: id)
@@ -223,7 +233,7 @@ final class MusicStore: ObservableObject {
                 try Task.checkCancellation()
                 guard id == playbackID else { return }
                 guard let first = favorites.first else { throw MusicError.message("В любимом пока нет доступных треков.") }
-                report("skip"); wave = nil; queue = favorites; index = 0
+                report("skip"); clearUpcomingWave(); nextBuffer.clear(); nextIndex = nil; wave = nil; queue = favorites; index = 0
                 liked = Set(ids); favoriteIDs = selected; hasMoreFavorites = false; section = .favorites
                 tracks = favorites; catalog = []; detailTitle = nil
                 await prepare(first, id: id)
@@ -235,39 +245,51 @@ final class MusicStore: ObservableObject {
         guard track.available, signedIn else { return }
         if section == .search { rememberSearch() }
         report("skip")
+        clearUpcomingWave()
+        nextBuffer.clear(); nextIndex = nil
         wave = nil; queue = list.filter(\.available); index = queue.firstIndex(where: { $0.id == track.id }) ?? 0
         playTask?.cancel(); let id = UUID(); playbackID = id
         playTask = Task { await prepare(track, id: id) }
     }
 
     private func prepare(_ track: Track, id: UUID, resume: Double = 0) async {
+        clearUpcomingWave()
         idleTask?.cancel(); pause(scheduleRelease: false)
         loadingAudio = true; error = nil
+        let buffered = resume == 0 ? nextBuffer.take(track) : nil
+        if resume > 0 { nextBuffer.clear() }
+        nextIndex = nil
+        releasePlayer()
+        current = track; duration = track.duration; position = resume
         do {
-            let url = try await api.streamURL(track)
+            let newPlayer: AVPlayer
+            if let buffered { newPlayer = buffered }
+            else { newPlayer = try await makePlayer(track) }
             try Task.checkCancellation()
             guard playbackID == id else { return }
-            releasePlayer()
-            current = track; duration = track.duration; position = resume
-            let item = AVPlayerItem(url: url)
-            item.preferredForwardBufferDuration = 12
-            let newPlayer = AVPlayer(playerItem: item)
+            guard let item = newPlayer.currentItem else { return }
             newPlayer.volume = Float(volume)
             player = newPlayer
-            itemObserver = item.observe(\.status, options: [.new]) { [weak self] item, _ in
+            itemObserver = item.observe(\.status, options: [.initial, .new]) { [weak self] item, _ in
                 let failed = item.status == .failed
                 Task { @MainActor in
                     guard let self, self.playbackID == id else { return }
-                    if failed { self.error = "Не удалось воспроизвести трек. Попробуйте следующий."; self.loadingAudio = false; self.pause() }
+                     if failed {
+                         self.error = "Соединение с аудиосервером прервалось. Нажмите Play, чтобы подключиться заново. Если повторяется — смените сервер VPN."
+                         self.loadingAudio = false; self.pause(); self.releasePlayer(); self.nextBuffer.clear()
+                         self.clearUpcomingWave()
+                         self.playbackID = UUID()
+                     }
                 }
             }
-            statusObserver = newPlayer.observe(\.timeControlStatus, options: [.new]) { [weak self] player, _ in
+            statusObserver = newPlayer.observe(\.timeControlStatus, options: [.initial, .new]) { [weak self] player, _ in
                 let running = player.timeControlStatus == .playing
                 let waiting = player.timeControlStatus == .waitingToPlayAtSpecifiedRate
                 Task { @MainActor in
                     guard let self, self.playbackID == id else { return }
                     self.playing = running; self.loadingAudio = waiting
                     self.syncProgressObserver(); self.updateNowPlaying()
+                    if running { self.preloadNext() }
                 }
             }
             endedObserver = NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: item, queue: .main) { [weak self] _ in
@@ -284,10 +306,67 @@ final class MusicStore: ObservableObject {
         }
     }
 
+    private func makePlayer(_ track: Track) async throws -> AVPlayer {
+        let url = try await api.streamURL(track)
+        try Task.checkCancellation()
+        let item = AVPlayerItem(url: url)
+        item.preferredForwardBufferDuration = 5
+        let player = AVPlayer(playerItem: item)
+        return player
+    }
+
+    private func preloadNext() {
+        guard playing, nextIndex == nil, !queue.isEmpty else { return }
+        let candidate = shuffle && wave == nil
+            ? queue.indices.filter { $0 != index }.randomElement()
+            : (queue.indices.contains(index + 1) ? index + 1 : nil)
+        guard let candidate else {
+            preloadWaveBatch()
+            return
+        }
+        nextIndex = candidate
+        let api = self.api
+        nextBuffer.prepare(queue[candidate]) { track in
+            let url = try await api.streamURL(track)
+            try Task.checkCancellation()
+            let item = AVPlayerItem(url: url)
+            item.preferredForwardBufferDuration = 5
+            return AVPlayer(playerItem: item)
+        }
+    }
+
+    private func preloadWaveBatch() {
+        guard let wave, upcomingWave == nil, wavePrefetchTask == nil else { return }
+        let id = playbackID
+        let tail = current.map { [$0.id] } ?? []
+        wavePrefetchTask = Task {
+            defer { if playbackID == id { wavePrefetchTask = nil } }
+            do {
+                let batch = try await api.wave(session: wave.session, queue: tail)
+                try Task.checkCancellation()
+                guard playbackID == id, let track = batch.tracks.first else { return }
+                upcomingWave = batch
+                let api = self.api
+                nextBuffer.prepare(track) { track in
+                    let url = try await api.streamURL(track)
+                    try Task.checkCancellation()
+                    let item = AVPlayerItem(url: url)
+                    item.preferredForwardBufferDuration = 5
+                    return AVPlayer(playerItem: item)
+                }
+            } catch { /* Retry normally at the boundary; never interrupt the current track. */ }
+        }
+    }
+
+    private func clearUpcomingWave() {
+        wavePrefetchTask?.cancel(); wavePrefetchTask = nil; upcomingWave = nil
+    }
+
     func togglePlayback() {
         guard !demo else { return }
         if playing || loadingAudio { pause(); return }
-        if let player { idleTask?.cancel(); player.play(); return }
+        if let player, player.currentItem?.status != .failed { idleTask?.cancel(); error = nil; player.play(); return }
+        releasePlayer()
         if let current {
             let id = UUID(); playbackID = id; let resume = position
             playTask = Task { await prepare(current, id: id, resume: resume) }
@@ -302,13 +381,19 @@ final class MusicStore: ObservableObject {
     }
 
     func next(finished: Bool = false) {
-        guard !queue.isEmpty, !loadingAudio else { return }
+        guard !queue.isEmpty else { return }
         report(finished ? "trackFinished" : "skip")
-        let nextIndex = shuffle && wave == nil ? queue.indices.filter { $0 != index }.randomElement() ?? index : index + 1
+        let nextIndex = self.nextIndex ?? (shuffle && wave == nil ? queue.indices.filter { $0 != index }.randomElement() ?? index : index + 1)
         if nextIndex < queue.count {
             index = nextIndex; playTask?.cancel(); let id = UUID(); playbackID = id
             let track = queue[index]; playTask = Task { await prepare(track, id: id) }
+        } else if let batch = upcomingWave {
+            clearUpcomingWave()
+            playTask?.cancel(); let id = UUID(); playbackID = id
+            wave = batch; queue = batch.tracks; index = 0
+            playTask = Task { await prepare(batch.tracks[0], id: id) }
         } else if let wave {
+            clearUpcomingWave()
             playTask?.cancel(); loadingAudio = true; let id = UUID(); playbackID = id
             playTask = Task {
                 do {
@@ -325,6 +410,7 @@ final class MusicStore: ObservableObject {
         guard !demo else { return }
         if position > 3 { seek(0); return }
         guard index > 0 else { seek(0); return }
+        clearUpcomingWave()
         report("skip"); index -= 1
         playTask?.cancel(); let id = UUID(); playbackID = id; let track = queue[index]
         playTask = Task { await prepare(track, id: id) }
@@ -384,7 +470,7 @@ final class MusicStore: ObservableObject {
         idleTask = Task {
             do { try await Task.sleep(for: .seconds(45)) } catch { return }
             guard !playing, !loadingAudio, !visible else { return }
-            releasePlayer(); tracks = []; catalog = []; contentUnloaded = true; ArtworkCache.shared.clear()
+            releasePlayer(); clearUpcomingWave(); nextBuffer.clear(); nextIndex = nil; tracks = []; catalog = []; contentUnloaded = true; ArtworkCache.shared.clear()
         }
     }
 

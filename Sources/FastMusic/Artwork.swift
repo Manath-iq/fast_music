@@ -56,12 +56,16 @@ struct CoverArt: View {
     let uri: String?
     var size: CGFloat = 84
     var demo = false
+    var animateChanges = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var image: NSImage?
+    @State private var displayedURI: String?
     var body: some View {
         ZStack {
             RoundedRectangle(cornerRadius: 10).fill(Theme.surface)
             if let image {
                 Image(nsImage: image).resizable().scaledToFill()
+                    .id(displayedURI).transition(.opacity)
             } else if demo, let cover = LocalArtwork.previewCover {
                 Image(nsImage: cover).resizable().scaledToFill()
             } else {
@@ -73,9 +77,15 @@ struct CoverArt: View {
         .overlay(RoundedRectangle(cornerRadius: size > 60 ? 10 : 6).strokeBorder(.white.opacity(0.14), lineWidth: 1))
         .accessibilityHidden(true)
         .task(id: uri) {
-            image = nil
-            guard let url = ArtworkURL.make(uri, size: 200) else { return }
-            image = await ArtworkCache.shared.image(url)
+            // Keep the previous artwork while fetching; don't flash a placeholder between tracks.
+            let loaded: NSImage?
+            if let url = ArtworkURL.make(uri, size: 200) { loaded = await ArtworkCache.shared.image(url) }
+            else { loaded = nil }
+            guard !Task.isCancelled else { return }
+            withAnimation(animateChanges && !reduceMotion ? .easeOut(duration: 0.18) : nil) {
+                displayedURI = uri
+                image = loaded
+            }
         }
     }
 }

@@ -40,6 +40,18 @@ struct TactileStyle: ButtonStyle {
     }
 }
 
+struct LibraryRowStyle: ButtonStyle {
+    @State private var hovered = false
+    @Environment(\.isEnabled) private var enabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .background(.white.opacity(enabled && (hovered || configuration.isPressed) ? 0.055 : 0), in: RoundedRectangle(cornerRadius: 9))
+            .opacity(enabled ? (configuration.isPressed ? 0.75 : 1) : 0.4)
+            .onHover { hovered = $0 }
+    }
+}
+
 struct PlayerView: View {
     @ObservedObject var store: MusicStore
     var previewSettings = false
@@ -49,6 +61,7 @@ struct PlayerView: View {
     @State private var scrub: Double?
     @State private var confirmLogout = false
     @State private var settings = false
+    @State private var libraryBottom: CGFloat = 0
 
     var body: some View {
         VStack(spacing: 0) {
@@ -71,18 +84,19 @@ struct PlayerView: View {
             if previewSettings {
                 divider.padding(.vertical, 14)
                 PreferencesView()
-            } else if store.demo {
-                Text("ПРЕДПРОСМОТР ДИЗАЙНА · БЕЗ ВОСПРОИЗВЕДЕНИЯ")
-                    .font(.system(size: 9, weight: .medium)).tracking(1).foregroundStyle(Theme.muted).padding(.top, 16)
             } else if settings {
                 divider.padding(.vertical, 14)
                 PreferencesView()
-            } else if !store.signedIn {
+            } else if !store.signedIn && !store.demo {
                 divider.padding(.vertical, 16)
                 loginPanel
             } else if store.section != .wave {
                 divider.padding(.vertical, 14)
                 libraryPanel
+            }
+            if store.demo {
+                Text("Предпросмотр · без воспроизведения")
+                    .font(.system(size: 10)).foregroundStyle(Theme.muted).padding(.top, 14)
             }
         }
         .padding(16)
@@ -95,7 +109,7 @@ struct PlayerView: View {
             }
         }
         .clipShape(RoundedRectangle(cornerRadius: 18))
-        .overlay(RoundedRectangle(cornerRadius: 18).strokeBorder(.white.opacity(0.16), lineWidth: 1))
+        .overlay(RoundedRectangle(cornerRadius: 18).strokeBorder(.white.opacity(0.09), lineWidth: 1))
         .buttonStyle(TactileStyle())
         .preferredColorScheme(.dark)
         .tint(Theme.yellow)
@@ -150,7 +164,6 @@ struct PlayerView: View {
             tab("Поиск", icon: "magnifyingglass", section: .search)
         }
         .padding(2).background(.white.opacity(0.065), in: Capsule())
-        .overlay(Capsule().strokeBorder(.white.opacity(0.055), lineWidth: 1))
     }
 
     private func tab(_ title: String, icon: String?, section: MusicStore.Section) -> some View {
@@ -167,12 +180,7 @@ struct PlayerView: View {
             }
             .foregroundStyle(active ? Theme.text : Theme.muted)
             .frame(maxWidth: .infinity).frame(height: 32)
-            .background {
-                if active {
-                    Capsule().fill(Theme.yellow.opacity(0.08))
-                    Capsule().strokeBorder(Theme.yellow, lineWidth: 1)
-                }
-            }
+            .background(.white.opacity(active ? 0.09 : 0), in: RoundedRectangle(cornerRadius: 16))
             .contentShape(Capsule())
         }
         .accessibilityAddTraits(active ? .isSelected : [])
@@ -181,17 +189,17 @@ struct PlayerView: View {
 
     private var nowPlaying: some View {
         HStack(spacing: 12) {
-            CoverArt(uri: store.current?.cover, size: 64, demo: store.demo)
+            CoverArt(uri: store.current?.cover, size: 72, demo: store.demo, animateChanges: true)
             VStack(alignment: .leading, spacing: 6) {
                 Text(store.current?.title ?? "Ваша музыка. Рядом.")
-                    .font(.system(size: 15, weight: .semibold)).lineLimit(2)
+                    .font(.system(size: 16, weight: .semibold)).lineLimit(2)
                     .help(store.current?.title ?? "Выберите трек или включите Мою волну")
                 Text(store.current?.artist ?? "Включите свою волну")
                     .font(.system(size: 12)).foregroundStyle(Theme.muted).lineLimit(1)
             }
             Spacer(minLength: 0)
         }
-        .frame(height: 64)
+        .frame(height: 72)
     }
 
     private var transport: some View {
@@ -213,10 +221,10 @@ struct PlayerView: View {
                 }.frame(width: 48, height: 48)
             }
             .disabled(!store.signedIn && !store.demo)
-            .help(store.playing ? "Пауза" : "Воспроизвести")
-            .accessibilityLabel(store.playing ? "Пауза" : "Воспроизвести")
+            .help(store.loadingAudio ? "Отменить загрузку" : (store.playing ? "Пауза" : "Воспроизвести"))
+            .accessibilityLabel(store.loadingAudio ? "Отменить загрузку" : (store.playing ? "Пауза" : "Воспроизвести"))
             Spacer()
-            iconButton("forward.end.fill", label: "Следующий трек") { store.next() }.disabled(store.current == nil || store.loadingAudio)
+            iconButton("forward.end.fill", label: "Следующий трек") { store.next() }.disabled(store.current == nil)
             Spacer()
             iconButton(store.current.map { store.liked.contains($0.id) } == true ? "heart.fill" : "heart", label: "Любимый трек", active: store.current.map { store.liked.contains($0.id) } == true, background: true) { store.toggleLike() }
                 .disabled(store.current == nil || store.likeBusy)
@@ -236,9 +244,9 @@ struct PlayerView: View {
     private var volume: some View {
         HStack(spacing: 12) {
             Image(systemName: "speaker.wave.1.fill").frame(width: 34, alignment: .leading)
-            MusicSlider(value: $store.volume, range: 0...1, color: Theme.text, label: "Громкость") { _ in }.frame(height: 22)
+            MusicSlider(value: $store.volume, range: 0...1, color: Theme.muted, label: "Громкость") { _ in }.frame(height: 22)
             Image(systemName: "speaker.wave.3.fill").frame(width: 34, alignment: .trailing)
-        }.font(.system(size: 15)).foregroundStyle(Theme.muted)
+        }.font(.system(size: 12)).foregroundStyle(Theme.muted)
     }
 
     private var shortcuts: some View {
@@ -267,7 +275,7 @@ struct PlayerView: View {
             }
             .frame(maxWidth: .infinity).frame(height: 60)
             .background(active ? Theme.yellow.opacity(0.06) : .white.opacity(0.035), in: RoundedRectangle(cornerRadius: 13))
-            .overlay(RoundedRectangle(cornerRadius: 13).strokeBorder(active ? Theme.yellow : .white.opacity(0.13), lineWidth: 1))
+            .overlay(RoundedRectangle(cornerRadius: 13).strokeBorder(active ? Theme.yellow.opacity(0.8) : .clear, lineWidth: 1))
             .contentShape(RoundedRectangle(cornerRadius: 13))
         }.help(section == .recent ? "Недавние поиски" : title)
     }
@@ -311,28 +319,29 @@ struct PlayerView: View {
                 if store.detailTitle != nil {
                     Button { store.navigate(store.section) } label: { Image(systemName: "chevron.left").frame(width: 22, height: 22) }.help("Назад")
                 }
-                Text(store.detailTitle ?? sectionTitle).font(.system(size: 14, weight: .semibold))
+                Text(store.detailTitle ?? sectionTitle).font(.system(size: 13, weight: .semibold)).lineLimit(1)
+                    .help(store.detailTitle ?? sectionTitle)
                 Spacer()
                 if store.section == .recent && !store.recentSearches.isEmpty {
                     Button("Очистить") { store.clearHistory() }.font(.system(size: 11)).foregroundStyle(Theme.muted)
                 }
                 if store.busy { ProgressView().controlSize(.mini) }
             }
-            ScrollView {
-                LazyVStack(spacing: 4) {
+            ScrollView(.vertical, showsIndicators: false) {
+                LazyVStack(spacing: 2) {
                     if store.section == .recent || (store.section == .search && store.query.isEmpty) {
                         if store.recentSearches.isEmpty { emptyState("Здесь появятся ваши поиски", symbol: "clock") }
                         ForEach(store.recentSearches, id: \.self) { text in
                             Button { store.query = text; store.search() } label: {
                                 HStack(spacing: 12) {
-                                    Image(systemName: "clock").foregroundStyle(Theme.muted)
+                                    Image(systemName: "clock").foregroundStyle(Theme.muted).frame(width: 20)
                                     Text(text).lineLimit(1); Spacer()
                                     Image(systemName: "arrow.up.left").foregroundStyle(Theme.muted)
-                                }.font(.system(size: 13)).padding(12).contentShape(Rectangle())
-                            }
+                                }.font(.system(size: 12)).padding(.horizontal, 8).frame(height: 38).contentShape(Rectangle())
+                            }.buttonStyle(LibraryRowStyle()).help(text)
                         }
                     } else {
-                        if store.tracks.isEmpty && store.catalog.isEmpty && !store.busy {
+                        if store.tracks.isEmpty && store.catalog.isEmpty && !store.busy && store.error == nil {
                             emptyState(store.section == .search ? "Ничего не найдено" : "Пока здесь пусто", symbol: store.section == .search ? "magnifyingglass" : "music.note.list")
                         }
                         if store.busy && store.tracks.isEmpty {
@@ -346,6 +355,15 @@ struct PlayerView: View {
                                 }.padding(.vertical, 6).accessibilityHidden(true)
                             }
                         }
+                        if store.catalog.contains(where: { $0.kind == .artist }) {
+                            resultsHeading("Исполнители")
+                            ForEach(store.catalog.filter { $0.kind == .artist }) { item in
+                                catalogRow(item)
+                            }
+                        }
+                        if store.section == .search && store.detailTitle == nil && !store.tracks.isEmpty {
+                            resultsHeading("Треки")
+                        }
                         ForEach(store.tracks) { track in
                             Button { store.play(track, in: store.tracks) } label: {
                                 HStack(spacing: 11) {
@@ -355,26 +373,41 @@ struct PlayerView: View {
                                         Text(track.artist).font(.system(size: 11)).foregroundStyle(Theme.muted).lineLimit(1)
                                     }
                                     Spacer(minLength: 4)
+                                    if store.current?.id == track.id {
+                                        Image(systemName: store.loadingAudio ? "hourglass" : (store.playing ? "speaker.wave.2.fill" : "pause.fill"))
+                                            .font(.system(size: 10, weight: .medium))
+                                            .foregroundStyle(Theme.yellow).frame(width: 14)
+                                            .accessibilityLabel(store.loadingAudio ? "Загружается" : (store.playing ? "Сейчас играет" : "На паузе"))
+                                    }
                                     Text(clock(track.duration)).font(.system(size: 11)).monospacedDigit().foregroundStyle(Theme.muted)
                                 }.padding(7).background(store.current?.id == track.id ? .white.opacity(0.045) : .clear, in: RoundedRectangle(cornerRadius: 9)).contentShape(Rectangle())
-                            }.disabled(!track.available).help(track.available ? "\(track.title) — \(track.artist)" : "Трек недоступен")
+                            }.buttonStyle(LibraryRowStyle()).disabled(!track.available).help(track.available ? "\(track.title) — \(track.artist)" : "Трек недоступен")
                         }
-                        ForEach(Array(store.catalog.enumerated()), id: \.offset) { _, item in
-                            Button { store.open(item) } label: {
-                                HStack(spacing: 11) {
-                                    CoverArt(uri: item.cover, size: 36)
-                                    VStack(alignment: .leading, spacing: 3) {
-                                        Text(item.title).font(.system(size: 12, weight: .medium)).lineLimit(1)
-                                        Text(item.subtitle).font(.system(size: 11)).foregroundStyle(Theme.muted)
-                                    }
-                                    Spacer(); Image(systemName: "chevron.right").font(.system(size: 11)).foregroundStyle(Theme.muted)
-                                }.padding(7).contentShape(Rectangle())
-                            }
+                        if store.catalog.contains(where: { $0.kind == .album }) {
+                            resultsHeading("Альбомы")
+                        }
+                        ForEach(store.catalog.filter { $0.kind != .artist }) { item in
+                            catalogRow(item)
                         }
                         if store.hasMoreFavorites { Button("Загрузить ещё") { store.moreFavorites() }.padding(12).disabled(store.busy) }
                     }
                 }
-            }.frame(height: 190).scrollIndicators(.hidden)
+                .padding(.bottom, 4)
+                .background(GeometryReader { geometry in
+                    Color.clear.preference(key: LibraryBottomKey.self, value: geometry.frame(in: .named("libraryScroll")).maxY)
+                })
+            }
+            .coordinateSpace(name: "libraryScroll")
+            .frame(height: 190).scrollIndicators(.never)
+            .onPreferenceChange(LibraryBottomKey.self) { libraryBottom = $0 }
+            .mask {
+                VStack(spacing: 0) {
+                    Rectangle()
+                    if libraryBottom > 191 && !reduceTransparency {
+                        LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom).frame(height: 12)
+                    }
+                }
+            }
         }
     }
 
@@ -383,9 +416,28 @@ struct PlayerView: View {
         case .wave: "Моя волна"
         case .collection: "Мои плейлисты"
         case .favorites: "Любимые треки"
-        case .search: "Результаты поиска"
+        case .search: store.query.isEmpty ? "Недавние поиски" : "Результаты поиска"
         case .recent: "Недавние поиски"
         }
+    }
+
+    private func resultsHeading(_ title: String) -> some View {
+        Text(title).font(.system(size: 11, weight: .semibold)).foregroundStyle(Theme.muted)
+            .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 7).padding(.top, 8)
+            .accessibilityAddTraits(.isHeader)
+    }
+
+    private func catalogRow(_ item: CatalogItem) -> some View {
+        Button { store.open(item) } label: {
+            HStack(spacing: 11) {
+                CoverArt(uri: item.cover, size: 36)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(item.title).font(.system(size: 12, weight: .medium)).lineLimit(1)
+                    Text(item.subtitle).font(.system(size: 11)).foregroundStyle(Theme.muted).lineLimit(1)
+                }
+                Spacer(); Image(systemName: "chevron.right").font(.system(size: 11)).foregroundStyle(Theme.muted)
+            }.padding(7).contentShape(Rectangle())
+        }.buttonStyle(LibraryRowStyle()).help(item.kind == .artist ? "Треки исполнителя \(item.title)" : item.title)
     }
 
     private func emptyState(_ title: String, symbol: String) -> some View {
@@ -395,7 +447,7 @@ struct PlayerView: View {
         }.foregroundStyle(Theme.muted).frame(maxWidth: .infinity).frame(height: 140)
     }
 
-    private var divider: some View { Rectangle().fill(.white.opacity(0.12)).frame(height: 1) }
+    private var divider: some View { Rectangle().fill(.white.opacity(0.07)).frame(height: 1) }
 
     private func iconButton(_ name: String, label: String, active: Bool = false, background: Bool = false, action: @escaping () -> Void) -> some View {
         Button(action: action) {
@@ -406,6 +458,11 @@ struct PlayerView: View {
                 .contentShape(Rectangle())
         }.help(label).accessibilityLabel(label)
     }
+}
+
+private struct LibraryBottomKey: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = nextValue() }
 }
 
 // Native NSSlider keeps keyboard, VoiceOver and mouse tracking. Only the cell's drawing changes.

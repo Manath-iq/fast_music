@@ -116,8 +116,13 @@ struct PreferencesView: View {
     @State private var recording: ShortcutAction?
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Toggle("Запускать при входе в macOS", isOn: Binding(get: { preferences.loginEnabled }, set: preferences.setLogin))
-                .toggleStyle(.switch).controlSize(.small).font(.system(size: 12))
+            Text("Настройки").font(.system(size: 13, weight: .semibold))
+            HStack {
+                Text("Запускать при входе в macOS").font(.system(size: 12))
+                Spacer()
+                Toggle("Запускать при входе в macOS", isOn: Binding(get: { preferences.loginEnabled }, set: preferences.setLogin))
+                    .labelsHidden().toggleStyle(.switch).controlSize(.small)
+            }
             if preferences.loginNeedsApproval {
                 Button("Разрешить в настройках macOS") { SMAppService.openSystemSettingsLoginItems() }.font(.system(size: 11))
             }
@@ -131,8 +136,12 @@ struct PreferencesView: View {
                         recording = nil
                         if let binding { preferences.set(binding, for: action) }
                         else { preferences.resumeShortcuts() }
-                    }).frame(width: 110, height: 28)
-                    Button { preferences.set(nil, for: action) } label: { Image(systemName: "xmark.circle").foregroundStyle(Theme.muted) }.help("Убрать сочетание")
+                    }).frame(width: 92, height: 26)
+                    Button { preferences.set(nil, for: action) } label: {
+                        Image(systemName: "xmark").font(.system(size: 9, weight: .medium))
+                            .foregroundStyle(Theme.muted).frame(width: 22, height: 26)
+                    }.help("Убрать сочетание").accessibilityLabel("Убрать сочетание: \(action.title)")
+                        .disabled(preferences.bindings[action] == nil)
                 }
             }
             Text("Работают из любого приложения. Нажмите сочетание, чтобы изменить. Esc — отмена. Поиск в плеере — ⌘F.")
@@ -152,7 +161,8 @@ struct ShortcutRecorder: NSViewRepresentable {
     func makeNSView(context: Context) -> RecorderButton { RecorderButton() }
     func updateNSView(_ view: RecorderButton, context: Context) {
         view.begin = begin; view.finish = finish; view.recording = recording
-        view.title = recording ? "Нажмите клавиши…" : label
+        view.title = recording ? "Нажмите…" : label
+        view.setAccessibilityLabel(recording ? "Нажмите новое сочетание клавиш. Esc — отмена." : "Сочетание клавиш: \(label)")
         if recording { view.window?.makeFirstResponder(view) }
     }
 }
@@ -162,7 +172,7 @@ final class RecorderButton: NSButton {
     var finish: ((KeyBinding?) -> Void)?
     var recording = false
     override var acceptsFirstResponder: Bool { true }
-    init() { super.init(frame: .zero); bezelStyle = .rounded; font = .monospacedSystemFont(ofSize: 11, weight: .medium); target = self; action = #selector(record) }
+    init() { super.init(frame: .zero); bezelStyle = .rounded; controlSize = .small; font = .monospacedSystemFont(ofSize: 11, weight: .medium); target = self; action = #selector(record) }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
     @objc private func record() { begin?(); window?.makeFirstResponder(self) }
     override func performKeyEquivalent(with event: NSEvent) -> Bool {

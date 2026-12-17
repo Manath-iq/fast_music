@@ -23,6 +23,8 @@ final class PolicyTests: XCTestCase {
     }
 
     func testCoverURLDoesNotAllowArbitraryHosts() {
+        XCTAssertEqual(ArtworkURL.make("music-avatars.music.yandex.net/get-music-content/20013662/e47d72a6.a.42051809-1/%%", size: 200)?.absoluteString, "https://music-avatars.music.yandex.net/get-music-content/20013662/e47d72a6.a.42051809-1/200x200")
+        XCTAssertNil(ArtworkURL.make("music-avatars.music.yandex.net.evil.com/%%", size: 200))
         XCTAssertEqual(ArtworkURL.make("avatars.yandex.net/get-music/abc/%%", size: 240)?.absoluteString, "https://avatars.yandex.net/get-music/abc/400x400")
         XCTAssertEqual(ArtworkURL.make("//avatars.yandex.net/get-music/abc/%%", size: 128)?.absoluteString, "https://avatars.yandex.net/get-music/abc/200x200")
         XCTAssertEqual(ArtworkURL.make("http://avatars.mds.yandex.net/get-music/abc/%%", size: 200)?.scheme, "https")
